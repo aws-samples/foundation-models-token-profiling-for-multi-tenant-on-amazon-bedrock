@@ -57,7 +57,7 @@ function visibility(divElementId, show = false) {
 function showAlertMessage(alertType, message) {
   $("#operationAlert span").remove();
   $("#operationAlert").attr('class', "alert alert-" + alertType);
-  $("#operationAlert button").after('<span>' + message + '</span>');
+  $("#operationAlert button").after($('<span>').text(message));
   $("#operationAlert").fadeIn('slow');
   $("#operationAlert").show();
 }
@@ -156,9 +156,9 @@ function actionSignOutUser() {
 
 function updateTable(userInfo) {
   user.update(userInfo);
-  $("#userNameCell").html(user.name);
-  $('#userNickNameCell').html(user.nickname);
-  $("#userEmailCell").html(user.email);
+  $("#userNameCell").text(user.name);
+  $('#userNickNameCell').text(user.nickname);
+  $("#userEmailCell").text(user.email);
   if (user.email === "admin@amazon.com") {
     visibility("bedrock", false);
     visibility("bedrock-cost", true);
@@ -202,7 +202,7 @@ function invokeModel() {
     }).then(result => {
       visibility("loading", false);
       var targetDiv = $('#bedrock-result');
-      targetDiv.html(result[0]['generated_text']);
+      targetDiv.text(result[0]['generated_text']);
     }).catch(error => console.log('error', error));
 
 }
@@ -224,23 +224,26 @@ function ddb_cost_retrieval() {
       console.log(result['body'])
       console.log(result['body'].length)
 
-      let contentstr = '<tbody>';
+      const rows = [];
       for (let j = 0; j < result['body'].length; j++) {
-        console.log(result['body'][j])
         let rc = result['body'][j];
-        contentstr = contentstr +
-          `<tr>
-						<td>${rc['name']}</td>                     
-						<td>${rc['model_id']}</td>
-						<td>${rc['input_tokens']}</td>
-						<td>${rc['output_tokens']}</td>
-						<td>${'$' + parseFloat(rc['input_cost']).toFixed(2)}</td>
-						<td>${'$' + parseFloat(rc['output_cost']).toFixed(2)}</td>
-						<td>${rc['date']}</td>
-					</tr>`;
+        const tr = document.createElement('tr');
+        [
+          rc['name'],
+          rc['model_id'],
+          rc['input_tokens'],
+          rc['output_tokens'],
+          '$' + parseFloat(rc['input_cost']).toFixed(2),
+          '$' + parseFloat(rc['output_cost']).toFixed(2),
+          rc['date'],
+        ].forEach(v => {
+          const td = document.createElement('td');
+          td.textContent = String(v);
+          tr.appendChild(td);
+        });
+        rows.push(tr);
       }
-      contentstr = contentstr + '</tbody>';
-      document.getElementById("cost-detail").innerHTML = contentstr;
+      document.getElementById("cost-detail").replaceChildren(...rows);
 
     }).catch(error => console.log('error', error));
   visibility("costTable", true);

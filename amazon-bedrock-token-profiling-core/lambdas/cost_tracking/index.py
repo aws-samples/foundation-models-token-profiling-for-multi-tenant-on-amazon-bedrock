@@ -5,6 +5,7 @@ import logging
 import os
 import pytz
 import traceback
+import json
 from utils import run_query, results_to_df, calculate_cost
 
 logger = logging.getLogger(__name__)
@@ -20,15 +21,12 @@ s3_resource = boto3.resource('s3')
 
 QUERY_API = """
 fields 
-message.user_id as user_id,
+message.tenant_id as tenant_id,
 message.requestId as request_id,
 message.region as region,
 message.model_id as model_id,
 message.inputTokens as input_tokens,
-message.outputTokens as output_tokens,
-message.height as height,
-message.width as width,
-message.steps as steps
+message.outputTokens as output_tokens
 | filter level = "INFO"
 """
 
@@ -44,14 +42,19 @@ def process_event(event):
         query_results_api = run_query(QUERY_API, log_group_name_api, date)
         df_bedrock_cost_tracking = results_to_df(query_results_api)
 
+        skipped_rows = 0
         if len(df_bedrock_cost_tracking) > 0:
             # Apply the calculate_cost function to the DataFrame
-            df_bedrock_cost_tracking[["input_tokens", "output_tokens", "input_cost", "output_cost", "invocations"]] = df_bedrock_cost_tracking.apply(
+            df_bedrock_cost_tracking[["input_tokens", "output_tokens", "input_cost", "output_cost", "invocations", "priced"]] = df_bedrock_cost_tracking.apply(
                 calculate_cost, axis=1, result_type="expand"
             )
 
+            # unpriced rows are logged in calculate_cost and excluded from totals
+            skipped_rows = int((~df_bedrock_cost_tracking["priced"].astype(bool)).sum())
+            df_bedrock_cost_tracking = df_bedrock_cost_tracking[df_bedrock_cost_tracking["priced"].astype(bool)]
+
             # aggregate cost for each model_id
-            df_bedrock_cost_tracking_aggregated = df_bedrock_cost_tracking.groupby(["user_id", "model_id"]).sum()[
+            df_bedrock_cost_tracking_aggregated = df_bedrock_cost_tracking.groupby(["tenant_id", "model_id"]).sum()[
                 ["input_tokens", "output_tokens", "input_cost", "output_cost", "invocations"]
             ]
 
@@ -71,12 +74,14 @@ def process_event(event):
 
         raise e
 
+    return skipped_rows
+
 def lambda_handler(event, context):
     try:
-        process_event(event)
-        return {"statusCode": 200, "body": "OK"}
+        skipped_rows = process_event(event)
+        return {"statusCode": 200, "body": json.dumps({"body": "OK", "skipped_rows": skipped_rows})}
     except Exception as e:
         stacktrace = traceback.format_exc()
         logger.error(stacktrace)
 
-        return {"statusCode": 500, "body": str(e)}
+        return {"statusCode": 500, "body": json.dumps({"message": "Internal error"})}

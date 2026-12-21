@@ -26,6 +26,33 @@ iam_role = os.environ.get("IAM_ROLE", None)
 table_name = os.environ.get("TABLE_NAME", None)
 s3_bucket = os.environ.get("S3_BUCKET", None)
 
+# Allowlist of models with a price in bedrock_region. models.json is a copy of
+# ../cost_tracking_manual/models.json and must stay in sync with it.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "models.json")) as f:
+    _models = json.load(f)
+allowed_models = {
+    model_id
+    for category in _models.values()
+    for model_id, regions in category.items()
+    if bedrock_region in regions
+}
+
+
+class BadRequest(Exception):
+    pass
+
+
+def _resolve_model(model_id, model_arn):
+    """Return (model_id, model_arn) after checking both against the allowlist."""
+    if not isinstance(model_id, str) or model_id not in allowed_models:
+        raise BadRequest("Unsupported or missing model_id")
+    if model_arn:
+        # Accept foundation-model or inference-profile ARNs, e.g. ".../us.<model_id>"
+        last = model_arn.rsplit("/", 1)[-1] if isinstance(model_arn, str) else ""
+        if not (model_arn.startswith("arn:aws") and (last == model_id or last.endswith("." + model_id))):
+            raise BadRequest("model_arn does not match model_id")
+    return model_id, model_arn or None
+
 
 class BedrockInference:
     def __init__(self, bedrock_client, model_id, model_arn=None, messages_api="false"):
@@ -45,10 +72,8 @@ class BedrockInference:
     def invoke_text(self, body, model_kwargs):
         try:
             provider = self.model_id.split(".")[0]
-            print("provider:", provider)
-            
+
             modelId = self.model_arn if self.model_arn is not None else self.model_id
-            print("modelId:", modelId)
 
             if(provider=="anthropic"):
                 response = self.bedrock_client.invoke_model(
@@ -70,20 +95,17 @@ class BedrockInference:
                     prompt=body["inputs"],
                     model_kwargs=model_kwargs)
                 request_body = json.dumps(request_body)
-                print("request_body:", request_body)
                 response = self.bedrock_client.invoke_model(
                     body=request_body,
                     modelId=modelId,
                     accept="application/json",
                     contentType="application/json"
                 )
-            print("response:", response)
 
             response = LLMInputOutputAdapter.prepare_output(provider, response)
             answer = response["text"]
             self.input_tokens = response['usage']['prompt_tokens']
             self.output_tokens = response['usage']['completion_tokens']
-            print('response before return:', answer)
             return answer
         except Exception as e:
             stacktrace = traceback.format_exc()
@@ -151,8 +173,8 @@ def _get_tokens(string):
 def bedrock_handler(event):
     logger.info("Bedrock Endpoint")
 
-    model_id = event["queryStringParameters"]["model_id"]
-    model_arn = event["queryStringParameters"].get("model_arn")
+    params = event.get("queryStringParameters") or {}
+    model_id, model_arn = _resolve_model(params.get("model_id"), params.get("model_arn"))
     tenant_id = event['requestContext']['authorizer']['claims']['cognito:username']
     bedrock_client = _get_bedrock_client()
 
@@ -192,17 +214,31 @@ def bedrock_handler(event):
     cloudwatch_logger.info(logs)
     return results
 
+def _response(status_code, message, request_id=None):
+    body = {"message": message}
+    if request_id:
+        body["requestId"] = request_id
+    return {
+        "statusCode": status_code,
+        "headers": {"Access-Control-Allow-Origin": "*"},
+        "body": json.dumps(body)
+    }
+
 def lambda_handler(event, context):
-    logger.info(str(event))
+    request_id = (event.get("requestContext") or {}).get("requestId")
     try:
         tenant_id = event['requestContext']['authorizer']['claims']['cognito:username']
         if not tenant_id:
             logger.error("Bad Request: Header 'tenant_id' is missing")
-            return {"statusCode": 400, "body": "Bad Request"}
+            return _response(400, "Bad Request", request_id)
 
+        logger.info(f"Request ID: {request_id}, tenant_id: {tenant_id}")
         return bedrock_handler(event)
 
-    except Exception as e:
+    except BadRequest as e:
+        logger.error(f"Bad Request: {e}")
+        return _response(400, str(e), request_id)
+    except Exception:
         stacktrace = traceback.format_exc()
         logger.error(stacktrace)
-        return {"statusCode": 500, "body": json.dumps([{"generated_text": stacktrace}])}
+        return _response(500, "Internal error", request_id)

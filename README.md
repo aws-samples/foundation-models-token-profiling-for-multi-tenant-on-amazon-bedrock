@@ -1,6 +1,8 @@
 # Amazon Bedrock Token Profiling for Multi-tenancy
 
-This repository provides a scalable and cost-effective solution for implementing token profiling in multi-tenant environments using Amazon Bedrock. It addresses the unique challenges of multi-tenancy while offering robust usage and token cost tracking mechanisms.
+This repository demonstrates how to implement token profiling in multi-tenant environments on Amazon Bedrock by integrating usage data from logs.
+
+> **Demo only, not a production solution.** This repository is a proof of concept that shows one idea: collecting Amazon Bedrock usage per tenant from application logs (CloudWatch Logs) and aggregating it into token and cost figures. It is not a hardened or supported solution. Authentication, authorization, input validation, logging, pricing data and monitoring have only the minimum needed for the demo. Review and extend all of them against your own security and compliance requirements before using any part of it with real users or for billing.
 
 ## Key Features
 
@@ -17,7 +19,7 @@ This solution aims to:
 -  Empower businesses to offer tailored pricing models based on actual resource consumption.
 -  Ensure transparency and accountability in multi-tenant AI/ML applications.
 
-Whether you're building a SaaS platform or managing a multi-tenant environment, this repository offers the tools and best practices to effectively implement token profiling with Amazon Bedrock.
+Whether you're building a SaaS platform or managing a multi-tenant environment, this repository gives you a starting point to explore log-based token profiling with Amazon Bedrock.
 
 ## Architecture
 
