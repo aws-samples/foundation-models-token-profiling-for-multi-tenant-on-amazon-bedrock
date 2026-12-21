@@ -31,7 +31,6 @@ message.outputTokens as output_tokens
 """
 
 def process_event(event):
-    print(event)
     try:
         date = datetime.datetime.now(pytz.UTC)
         date = date.strftime("%Y-%m-%d")
@@ -41,11 +40,16 @@ def process_event(event):
         query_results_api = run_query(QUERY_API, log_group_name_api, date)
         df_bedrock_cost_tracking = results_to_df(query_results_api)
 
+        skipped_rows = 0
         if len(df_bedrock_cost_tracking) > 0:
             # Apply the calculate_cost function to the DataFrame
-            df_bedrock_cost_tracking[["input_tokens", "output_tokens", "input_cost", "output_cost", "invocations"]] = df_bedrock_cost_tracking.apply(
+            df_bedrock_cost_tracking[["input_tokens", "output_tokens", "input_cost", "output_cost", "invocations", "priced"]] = df_bedrock_cost_tracking.apply(
                 calculate_cost, axis=1, result_type="expand"
             )
+
+            # unpriced rows are logged in calculate_cost and excluded from totals
+            skipped_rows = int((~df_bedrock_cost_tracking["priced"].astype(bool)).sum())
+            df_bedrock_cost_tracking = df_bedrock_cost_tracking[df_bedrock_cost_tracking["priced"].astype(bool)]
 
             # aggregate cost for each model_id
             df_bedrock_cost_tracking_aggregated = df_bedrock_cost_tracking.groupby(["tenant_id", "model_id"]).sum()[
@@ -88,18 +92,20 @@ def process_event(event):
 
         raise e
 
+    return skipped_rows
+
 def lambda_handler(event, context):
     try:
-        process_event(event)
+        skipped_rows = process_event(event)
         return {
             "statusCode": 200, 
             'headers': {
                     'Access-Control-Allow-Origin': '*'
             }, 
-            "body": json.dumps({"body": "Calculation Finished!"}) 
+            "body": json.dumps({"body": "Calculation Finished!", "skipped_rows": skipped_rows})
             
         }
     except Exception as e:
         stacktrace = traceback.format_exc()
         logger.error(stacktrace)
-        return {"statusCode": 500, "body": str(e)}
+        return {"statusCode": 500, "body": json.dumps({"message": "Internal error"})}

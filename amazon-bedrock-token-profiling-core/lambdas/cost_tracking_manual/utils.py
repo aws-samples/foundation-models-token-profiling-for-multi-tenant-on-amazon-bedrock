@@ -26,11 +26,20 @@ def _read_model_list(filename):
         raise e
 
 def get_model_pricing(model_id, MODEL_PRICES):
-    matched = [v for k, v in MODEL_PRICES.items() if model_id in k]
-    if not matched:
+    # exact key match only; returns None when the key is missing
+    if not isinstance(MODEL_PRICES, dict):
         return None
-    else:
-        return matched[0]
+    return MODEL_PRICES.get(model_id)
+
+class PricingError(Exception):
+    """Raised when a row cannot be priced (unknown model/region, missing or malformed fields)."""
+
+def _require_pricing(model_id, region, model_list):
+    model_pricing = get_model_pricing(model_id, model_list)
+    model_pricing = get_model_pricing(region, model_pricing)
+    if model_pricing is None:
+        raise PricingError(f"no price for model_id={model_id} region={region}")
+    return model_pricing
 
 def run_query(query, log_group_name, date=None):
     cloudwatch = boto3.client("logs")
@@ -75,8 +84,7 @@ def model_price_embeddings(model_list, row):
     model_id = row["model_id"]
 
     # get model pricing for each region
-    model_pricing = get_model_pricing(model_id, model_list)
-    model_pricing = get_model_pricing(region, model_pricing)
+    model_pricing = _require_pricing(model_id, region, model_list)
 
     # calculate costs of prompt and completion
     input_cost = input_token_count * model_pricing["input_cost"] / 1000
@@ -93,8 +101,7 @@ def model_price_image(model_list, row):
     model_id = row["model_id"]
 
     # get model pricing from utils
-    model_pricing = get_model_pricing(model_id, model_list)
-    model_pricing = get_model_pricing(region, model_pricing)
+    model_pricing = _require_pricing(model_id, region, model_list)
 
     if width <= 512 and height <= 512:
         size = "512x512"
@@ -102,6 +109,8 @@ def model_price_image(model_list, row):
         size = "larger"
 
     model_pricing = get_model_pricing(size, model_pricing)
+    if model_pricing is None:
+        raise PricingError(f"no image price for model_id={model_id} region={region} size={size}")
 
     if steps > 50:
         price = model_pricing["premium"]
@@ -118,8 +127,7 @@ def model_price_text(model_list, row):
     model_id = row["model_id"]
 
     # get model pricing for each region
-    model_pricing = get_model_pricing(model_id, model_list)
-    model_pricing = get_model_pricing(region, model_pricing)
+    model_pricing = _require_pricing(model_id, region, model_list)
 
     # calculate costs of prompt and completion
     input_cost = input_token_count * model_pricing["input_cost"] / 1000
@@ -145,23 +153,29 @@ def results_to_df(results):
     return df
 
 def calculate_cost(row):
+    """Return (input_tokens, output_tokens, input_cost, output_cost, invocations, priced).
+
+    A row that cannot be priced (unknown model, missing region price, malformed
+    fields) never raises: it is logged and returned with priced=False and zero
+    values so callers must exclude it from cost aggregates.
+    """
+    request_id = row["request_id"] if "request_id" in row else None
     try:
         model_id = row["model_id"]
 
         model_list = _read_model_list("./models.json")
 
-        if model_id in list(model_list["text"].keys()):
-            input_token_count, output_token_count, input_cost, output_cost = model_price_text(model_list["text"], row)
-        elif model_id in list(model_list["embeddings"].keys()):
-            input_token_count, output_token_count, input_cost, output_cost = model_price_embeddings(model_list["embeddings"], row)
-        elif model_id in list(model_list["image"].keys()):
-            input_token_count, output_token_count, input_cost, output_cost = model_price_image(model_list["image"], row)
+        if model_id in model_list["text"]:
+            result = model_price_text(model_list["text"], row)
+        elif model_id in model_list["embeddings"]:
+            result = model_price_embeddings(model_list["embeddings"], row)
+        elif model_id in model_list["image"]:
+            result = model_price_image(model_list["image"], row)
         else:
-            input_token_count, output_token_count, input_cost, output_cost = 0.0, 0.0, 0.0, 0.0
+            raise PricingError(f"unknown model_id={model_id}")
 
-        return input_token_count, output_token_count, input_cost, output_cost, 1
+        input_token_count, output_token_count, input_cost, output_cost = result
+        return input_token_count, output_token_count, input_cost, output_cost, 1, True
     except Exception as e:
-        stacktrace = traceback.format_exc()
-        logger.error(stacktrace)
-
-        raise e
+        logger.warning("Skipping unpriced row request_id=%s: %s: %s", request_id, type(e).__name__, e)
+        return 0.0, 0.0, 0.0, 0.0, 0, False
